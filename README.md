@@ -1,6 +1,6 @@
 # TVHeadend Tuner Monitor — Home Assistant Integration
 
-A custom Home Assistant integration that monitors your local TVHeadend instance, reports the connectivity state of every DVB tuner, exposes signal-quality metrics, and provides a one-click restart button.
+A custom Home Assistant integration that monitors your local TVHeadend instance, reports the connectivity state of every DVB tuner and IPTV input, exposes signal-quality metrics, and provides a one-click restart button.
 
 ---
 
@@ -8,16 +8,22 @@ A custom Home Assistant integration that monitors your local TVHeadend instance,
 
 | Entity type | What it does |
 |---|---|
-| **Binary sensor** (per tuner) | `ON` = tuner connected & healthy, `OFF` = missing / disabled |
-| **Sensor – Signal Strength** | Signal level in % (relative) or dB (absolute), per tuner |
-| **Sensor – SNR** | Signal-to-noise ratio per tuner |
-| **Sensor – BER** | Bit-error rate per tuner |
-| **Sensor – Uncorrected Blocks** | UNC counter per tuner |
-| **Sensor – Active Subscriptions** | Live recordings / streams on that tuner |
-| **Sensor – Total Tuners** | Total adapters known to TVHeadend |
-| **Sensor – Connected Tuners** | How many are currently healthy |
+| **Binary sensor – Available** (per input) | `ON` when that input is listed by TVHeadend. A DVB adapter stays listed while idle. An IPTV input is listed while a stream is active. |
+| **Binary sensor – Streaming** (per input) | `ON` while the input has at least one subscription |
+| **Sensor – Signal Strength** | Signal level in % (relative) or dB (absolute). Unknown for IPTV, and for a DVB tuner that is idle. |
+| **Sensor – SNR** | Signal-to-noise ratio. Unknown for IPTV. |
+| **Sensor – BER** | Bit-error rate. Unknown for IPTV. |
+| **Sensor – Uncorrected Blocks** | UNC counter per input |
+| **Sensor – Active Subscriptions** | Live recordings / streams on that input |
+| **Sensor – Bitrate** | Current bitrate, in kbps |
+| **Sensor – Total Tuners** | Inputs seen so far, including an IPTV input that is currently idle |
+| **Sensor – Available Tuners** | Inputs present in the latest `/api/status/inputs` response |
 | **Sensor – Server Version** | TVHeadend software version string |
 | **Button – Restart TVHeadend** | Calls a `shell_command` to restart the service |
+
+Each DVB tuner and each IPTV input gets one device and the same eight entities: **Available**, **Streaming**, **Signal Strength**, **SNR**, **BER**, **Uncorrected Blocks**, **Active Subscriptions**, and **Bitrate**. The server device has **Total Tuners**, **Available Tuners**, **Server Version**, and the restart button.
+
+IPTV inputs are created on the poll where a stream first uses that input name. See [IPTV inputs](#iptv-inputs).
 
 ---
 
@@ -116,6 +122,26 @@ After editing `configuration.yaml`, go to **Developer Tools → YAML → Reload 
 
 ---
 
+## IPTV inputs
+
+DVB adapters are always included in TVHeadend's `/api/status/inputs` response, including while they are idle, so their entities are created when the integration loads.
+
+An IPTV input appears in that response when a stream starts. TVHeadend names the slot (`IPTV #1`) and reports the stream (`1 - Sky Sports Main Event in IPTV #1`). The next poll creates that input's device and the same eight entities a DVB tuner has. Nothing has to be reloaded.
+
+The input name is the identity. `IPTV #1` stays `IPTV #1` from one session to the next. DVB entity IDs use this same name rule, so those IDs stay the same. The session `uuid` changes when a stream starts and is stored only as an attribute.
+
+When the stream stops, TVHeadend omits the input. With nothing else reported, the body is `{"entries":[],"totalCount":0}`. The entities stay registered and go idle:
+
+- **Available** and **Streaming** turn off
+- **Active Subscriptions** returns to 0
+- Signal, SNR, and BER stay unknown, because TVHeadend sends scale 0 for IPTV
+
+History and dashboards keep the same entity IDs. A restart restores every input that already has a device, idle, until the next stream. **TVHeadend Total Tuners** includes those idle inputs. **TVHeadend Available Tuners** counts inputs in the latest response.
+
+A renamed input is tracked under the name TVHeadend reports. The device model is `IPTV Input` when that name contains "IPTV". Every other name keeps the model `DVB / SAT>IP Tuner`.
+
+---
+
 ## Example Automations
 
 ### Alert when a tuner disconnects
@@ -125,7 +151,7 @@ automation:
   - alias: "Notify when DVB tuner disconnects"
     trigger:
       - platform: state
-        entity_id: binary_sensor.adapter_0_frontend_0_connected
+        entity_id: binary_sensor.dvb_t_0_available
         to: "off"
     action:
       - service: notify.mobile_app_your_phone
@@ -140,7 +166,7 @@ automation:
   - alias: "Restart TVHeadend if all tuners lost"
     trigger:
       - platform: numeric_state
-        entity_id: sensor.tvheadend_connected_tuners
+        entity_id: sensor.tvheadend_available_tuners
         below: 1
         for: "00:02:00"
     action:
@@ -157,7 +183,8 @@ automation:
 |---|---|
 | "Cannot connect" during setup | Check host/port, firewall, and that TVHeadend is running |
 | All tuners show disconnected | Check TVHeadend → Configuration → DVB Inputs; adapters must be enabled |
-| Signal values are 0 | Tuner is idle (no active subscription); values are only live when tuning |
+| Signal values are 0 | Tuner is idle (no active subscription); values are only live when tuning. IPTV signal, SNR, and BER stay unknown; that is what TVHeadend reports. |
+| IPTV input has no entities | Start the stream and wait for the next poll. The input is added automatically and kept after the stream stops. |
 | Restart button shows notification instead of restarting | Follow the shell_command setup steps above |
 
 ---
@@ -168,10 +195,12 @@ automation:
 custom_components/tvheadend_tuner/
 ├── __init__.py          # Integration setup / teardown
 ├── manifest.json        # Integration metadata
-├── strings.json         # UI strings
+├── strings.json         # Config-flow strings
+├── translations/en.json # English strings shown in the UI
 ├── const.py             # Constants
 ├── config_flow.py       # UI-driven config & options flow
 ├── coordinator.py       # DataUpdateCoordinator (polling)
+├── inputs.py            # Stable input names and dynamic discovery
 ├── tvheadend.py         # Async TVHeadend HTTP API client
 ├── binary_sensor.py     # Tuner connected/disconnected sensors
 ├── sensor.py            # Signal quality + aggregate sensors
